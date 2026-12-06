@@ -9,6 +9,9 @@ import sqlite3
 
 from flask import Flask, g, jsonify, request
 
+
+from werkzeug.security import generate_password_hash, check_password_hash
+
 DATABASE = "recipes.db"
 
 app = Flask(__name__)
@@ -42,6 +45,86 @@ def recipe_to_dict(row):
 @app.get("/")
 def hello():
     return jsonify({"message": "Recipe Box API", "recipes": "/recipes"})
+
+@app.post("/register")
+def register():
+    data = request.get_json(silent=True)
+
+    # 1) Basic JSON + required fields check
+    if not data:
+        return jsonify({"error": "JSON body is required"}), 400
+
+    username = data.get("username")
+    email = data.get("email")
+    password = data.get("password")
+
+    if not username or not email or not password:
+        return jsonify({"error": "username, email, and password are required"}), 400
+
+    # 2) Hash the password
+    password_hash = generate_password_hash(password, method="pbkdf2:sha256")
+
+    # 3) Insert into the database
+    db = get_db()
+    try:
+        cur = db.execute(
+            """
+            INSERT INTO users (username, email, password_hash)
+            VALUES (?, ?, ?)
+            """,
+            (username, email, password_hash),
+        )
+        db.commit()
+
+    except sqlite3.IntegrityError:
+       # username or email already exists
+        return jsonify({"error": "username or email already taken"}), 409
+        # 4) Return safe user info (no password, no hash)
+    new_user = {
+        "id": cur.lastrowid,
+        "username": username,
+        "email": email,
+        }
+    return jsonify(new_user), 201
+
+
+@app.post("/login")
+def login():
+    data = request.get_json(silent=True)
+
+    # 1) Basic JSON + required fields check
+    if not data:
+        return jsonify({"error": "JSON body is required"}), 400
+
+    username = data.get("username")
+    password = data.get("password")
+
+    if not username or not password:
+        return jsonify({"error": "username and password are required"}), 400
+
+    db = get_db()
+
+    # 2) Look up the user by username
+    row = db.execute(
+        """
+        SELECT id, username, email, password_hash
+        FROM users
+        WHERE username = ?
+        """,
+        (username,),
+    ).fetchone()
+
+    # 3) If user not found or password doesn't match → generic 401
+    if row is None or not check_password_hash(row["password_hash"], password):
+        return jsonify({"error": "invalid credentials"}), 401
+
+    # 4) Success: return safe identity (no password, no hash)
+    user = {
+        "id": row["id"],
+        "username": row["username"],
+        "email": row["email"],
+    }
+    return jsonify(user), 200
 
 
 @app.get("/recipes")
@@ -128,5 +211,12 @@ def delete_recipe(recipe_id):
     return "", 204
 
 
+
+
+
+
 if __name__ == "__main__":
     app.run(debug=True)
+
+
+
